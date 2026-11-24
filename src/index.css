@@ -1,0 +1,42 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #151221;
+  }
+}
+
+.pixel-canvas {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.rpg-window {
+  background: #1e1b2e;
+  border: 3px solid #fef9ef;
+  box-shadow:
+    0 0 0 3px #1e1b2e,
+    0 8px 0 rgba(10, 8, 20, 0.55);
+}
+
+@keyframes bob-caret {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(3px);
+  }
+}
+
+.animate-caret {
+  animation: bob-caret 0.7s ease-in-out infinite;
+}
