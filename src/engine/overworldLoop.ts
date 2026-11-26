@@ -1,5 +1,10 @@
+import { soundEngine } from '../audio/soundEngine';
+import { ENEMY_BY_ID } from '../data/enemies';
 import { TILE_SIZE, ZONE_MAPS, isTileSolid } from '../data/maps';
+import { BARGAIN_BIN_SPOTS } from '../data/pacifiedSpots';
+import { GABE_REPEAT_GREETING } from '../data/shop';
 import type { Direction, MapEnemySpawn, MapInteractable, MapNpc, ZoneId } from '../data/types';
+import { useBattleStore } from '../state/battleStore';
 import { useGameStore } from '../state/gameStore';
 import { drawCharacter, drawSprite, drawTile } from './spriteRenderer';
 
@@ -8,7 +13,7 @@ export const LOGICAL_HEIGHT = 270;
 
 const STEP_DURATION_SEC = 0.145;
 const FADE_DURATION_SEC = 0.16;
-const ENEMY_CONTACT_COOLDOWN_SEC = 1.8;
+const ENEMY_CONTACT_COOLDOWN_SEC = 2.2;
 
 const DIR_OFFSET: Record<Direction, { x: number; y: number }> = {
   up: { x: 0, y: -1 },
@@ -63,6 +68,11 @@ export class OverworldController {
   // Runtime patrolling enemies & contact grace period
   private runtimeEnemies: RuntimeEnemy[] = [];
   private enemyContactCooldown = 0;
+  private wasBattleActive = false;
+
+  // Woofer vinyl-sniffing proximity tracker (bark once per approach within 4 tiles)
+  private alertedCacheIds = new Set<string>();
+  private wooferSniffActive = false;
 
   // Facing overrides when talking to NPCs
   private npcFacingOverrides = new Map<string, Direction>();
@@ -121,7 +131,35 @@ export class OverworldController {
     this.wooferStepping = false;
     this.stepProgress = 0;
     this.npcFacingOverrides.clear();
+    this.alertedCacheIds.clear();
+    this.wooferSniffActive = false;
     this.initZoneEnemies(state.currentZone);
+  }
+
+  private getPacifiedStoreAliens(): Array<{
+    enemyId: string;
+    name: string;
+    spriteKey: string;
+    x: number;
+    y: number;
+    dialogue: string;
+  }> {
+    if (this.activeZoneId !== 'record_store') return [];
+    const pacified = useGameStore.getState().flags.pacifiedEnemies;
+    return BARGAIN_BIN_SPOTS.filter((spot) => Boolean(pacified[spot.enemyId]))
+      .map((spot) => {
+        const def = ENEMY_BY_ID[spot.enemyId];
+        if (!def) return null;
+        return {
+          enemyId: def.id,
+          name: def.name,
+          spriteKey: def.spriteKey,
+          x: spot.x,
+          y: spot.y,
+          dialogue: def.pacifiedDialogue,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
   }
 
   private initZoneEnemies(zoneId: ZoneId): void {
@@ -139,7 +177,15 @@ export class OverworldController {
 
   public tryInteract(): boolean {
     const state = useGameStore.getState();
-    if (state.activeDialogue || this.fadeMode !== 'none' || this.isStepping) {
+    if (
+      state.screen !== 'playing' ||
+      state.activeDialogue ||
+      state.activeModal !== 'none' ||
+      state.foundVinylPopup !== null ||
+      useBattleStore.getState().active ||
+      this.fadeMode !== 'none' ||
+      this.isStepping
+    ) {
       return false;
     }
 
@@ -165,10 +211,30 @@ export class OverworldController {
 
     if (npc) {
       this.npcFacingOverrides.set(npc.id, oppositeDirection(this.playerFacing));
+      soundEngine.playSfx('menuConfirm');
       if (npc.action === 'shop_clerk') {
+        const pages = state.flags.metGabe ? GABE_REPEAT_GREETING : npc.dialogue;
         state.setFlag('metGabe', true);
+        state.openDialogue(pages, 'shop');
+      } else {
+        state.openDialogue(npc.dialogue);
       }
-      state.openDialogue(npc.dialogue);
+      this.clearHeldDirections();
+      return true;
+    }
+
+    // 2.5 Check pacified aliens browsing the Needle Drop Records Bargain Bin
+    const pacifiedAlien = this.getPacifiedStoreAliens().find(
+      (alien) => alien.x === fx && alien.y === fy,
+    );
+    if (pacifiedAlien) {
+      soundEngine.playSfx('grooveChime');
+      state.openDialogue([
+        {
+          speaker: `${pacifiedAlien.name} (Vibing)`,
+          text: `"${pacifiedAlien.dialogue}"`,
+        },
+      ]);
       this.clearHeldDirections();
       return true;
     }
@@ -176,22 +242,57 @@ export class OverworldController {
     // 3. Check interactables (bed, turntable, crate, signs, hidden caches)
     const interactable = this.findInteractableAt(map.interactables, fx, fy);
     if (interactable) {
+      if (interactable.action === 'turntable' || interactable.action === 'crate') {
+        soundEngine.playSfx('menuConfirm');
+        state.openModal('crate');
+        this.clearHeldDirections();
+        return true;
+      }
+
+      if (interactable.action === 'hidden_cache' && interactable.cacheVinylId) {
+        if (!state.flags.collectedCaches[interactable.id]) {
+          soundEngine.playSfx('victory');
+          state.collectHiddenVinylCache(interactable.id, interactable.cacheVinylId);
+        } else {
+          soundEngine.playSfx('menuConfirm');
+          state.openDialogue([
+            {
+              speaker: interactable.speaker ?? 'Maple Street',
+              text: 'Just rustling leaves now. Woofer looks immensely proud of his golden nose.',
+            },
+          ]);
+        }
+        this.clearHeldDirections();
+        return true;
+      }
+
       if (interactable.action === 'heal_bed') {
         state.healPartyFull();
+        soundEngine.playSfx('grooveChime');
+      } else {
+        soundEngine.playSfx('menuConfirm');
       }
       state.openDialogue(interactable.dialogue);
       this.clearHeldDirections();
       return true;
     }
 
-    // 4. Check enemies directly in front (e.g. Inspector Silence by the UFO)
+    // 4. Check enemies directly in front (Inspector Silence plays 3-line confrontation first!)
     const enemy = this.runtimeEnemies.find(
       (e) => Math.abs(e.x - fx) < 0.75 && Math.abs(e.y - fy) < 0.75,
     );
     if (enemy) {
       this.enemyContactCooldown = ENEMY_CONTACT_COOLDOWN_SEC;
-      state.openDialogue(enemy.spawn.encounterDialogue);
       this.clearHeldDirections();
+      if (enemy.spawn.isBoss) {
+        soundEngine.playSfx('menuConfirm');
+        state.openDialogue(enemy.spawn.encounterDialogue, 'none', {
+          squadId: enemy.spawn.id,
+          enemyIds: [enemy.spawn.enemyId],
+        });
+      } else {
+        useBattleStore.getState().startBattle(enemy.spawn.id, [enemy.spawn.enemyId]);
+      }
       return true;
     }
 
@@ -212,9 +313,36 @@ export class OverworldController {
 
   private update(dt: number): void {
     const state = useGameStore.getState();
+    const battleActive = useBattleStore.getState().active;
 
-    // Detect external zone changes
-    if (state.currentZone !== this.activeZoneId && this.fadeMode === 'none') {
+    if (state.screen !== 'playing') {
+      this.clearHeldDirections();
+      if (state.currentZone !== this.activeZoneId) {
+        this.syncFromStore();
+      }
+      return;
+    }
+
+    if (battleActive) {
+      this.wasBattleActive = true;
+      this.clearHeldDirections();
+      return;
+    }
+
+    // Just returned from battle: prune defeated squads & grant flee grace period
+    if (this.wasBattleActive) {
+      this.wasBattleActive = false;
+      this.enemyContactCooldown = ENEMY_CONTACT_COOLDOWN_SEC;
+      const defeated = state.flags.defeatedSquads;
+      this.runtimeEnemies = this.runtimeEnemies.filter((e) => !defeated[e.spawn.id]);
+    }
+
+    // Detect external zone changes or Demo Restart position reset
+    const teleported =
+      !this.isStepping &&
+      (Math.abs(state.playerPos.x - this.playerTo.x) > 1 ||
+        Math.abs(state.playerPos.y - this.playerTo.y) > 1);
+    if ((state.currentZone !== this.activeZoneId || teleported) && this.fadeMode === 'none') {
       this.syncFromStore();
     }
 
@@ -244,8 +372,9 @@ export class OverworldController {
       return;
     }
 
-    // Freeze overworld simulation while dialogue is open
-    if (state.activeDialogue) {
+    // Freeze overworld simulation while dialogue, modal, or vinyl popup is open
+    if (state.activeDialogue || state.activeModal !== 'none' || state.foundVinylPopup !== null) {
+      this.clearHeldDirections();
       return;
     }
 
@@ -255,7 +384,38 @@ export class OverworldController {
 
     this.updateEnemies(dt);
     this.updatePlayerMovement(dt);
+    this.updateWooferSniffing();
     this.checkEnemyContact();
+  }
+
+  private updateWooferSniffing(): void {
+    const map = ZONE_MAPS[this.activeZoneId];
+    const collected = useGameStore.getState().flags.collectedCaches;
+    const px = this.getInterpolatedPlayerX();
+    const py = this.getInterpolatedPlayerY();
+
+    let nearAnyUncollected = false;
+
+    for (const inter of map.interactables) {
+      if (inter.action !== 'hidden_cache') continue;
+      if (collected[inter.id]) {
+        this.alertedCacheIds.delete(inter.id);
+        continue;
+      }
+
+      const dist = Math.hypot(px - inter.x, py - inter.y);
+      if (dist <= 4.0) {
+        nearAnyUncollected = true;
+        if (!this.alertedCacheIds.has(inter.id)) {
+          this.alertedCacheIds.add(inter.id);
+          soundEngine.playSfx('wooferBark');
+        }
+      } else if (dist > 4.8) {
+        this.alertedCacheIds.delete(inter.id);
+      }
+    }
+
+    this.wooferSniffActive = nearAnyUncollected;
   }
 
   private updatePlayerMovement(dt: number): void {
@@ -344,6 +504,10 @@ export class OverworldController {
       return false;
     }
 
+    if (this.getPacifiedStoreAliens().some((alien) => alien.x === x && alien.y === y)) {
+      return false;
+    }
+
     for (const prop of map.props) {
       if (!prop.solid) continue;
       if (
@@ -407,7 +571,15 @@ export class OverworldController {
       if (dist < 0.72) {
         this.enemyContactCooldown = ENEMY_CONTACT_COOLDOWN_SEC;
         this.clearHeldDirections();
-        useGameStore.getState().openDialogue(enemy.spawn.encounterDialogue);
+        if (enemy.spawn.isBoss) {
+          soundEngine.playSfx('menuConfirm');
+          useGameStore.getState().openDialogue(enemy.spawn.encounterDialogue, 'none', {
+            squadId: enemy.spawn.id,
+            enemyIds: [enemy.spawn.enemyId],
+          });
+        } else {
+          useBattleStore.getState().startBattle(enemy.spawn.id, [enemy.spawn.enemyId]);
+        }
         return;
       }
     }
@@ -488,6 +660,20 @@ export class OverworldController {
       }
     }
 
+    // Subtle golden sparkle on uncollected hidden vinyl caches when Woofer sniffs nearby
+    const collectedCaches = useGameStore.getState().flags.collectedCaches;
+    for (const inter of map.interactables) {
+      if (inter.action !== 'hidden_cache' || collectedCaches[inter.id]) continue;
+      const pulse = Math.sin(this.elapsed * 5.5 + inter.x);
+      if (pulse > 0.1) {
+        const sx = Math.round(inter.x * TILE_SIZE - camX + 6);
+        const sy = Math.round(inter.y * TILE_SIZE - camY + 4);
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(sx, sy + 1, 4, 1);
+        ctx.fillRect(sx + 1, sy, 2, 3);
+      }
+    }
+
     // Build Y-sorted draw queue for characters, NPCs, enemies, and large props
     interface Renderable {
       sortY: number;
@@ -553,6 +739,31 @@ export class OverworldController {
       });
     }
 
+    // Pacified aliens happily bobbing near the Needle Drop Records Bargain Bin
+    const pacifiedAliens = this.getPacifiedStoreAliens();
+    pacifiedAliens.forEach((alien, idx) => {
+      const drawX = alien.x * TILE_SIZE - camX;
+      const bob = Math.round(Math.sin(this.elapsed * 5.2 + idx * 1.3) * 1.5);
+      const drawY = alien.y * TILE_SIZE - camY + bob;
+      renderables.push({
+        sortY: alien.y * TILE_SIZE,
+        draw: () => {
+          ctx.fillStyle = 'rgba(20, 18, 36, 0.28)';
+          ctx.fillRect(drawX + 3, alien.y * TILE_SIZE - camY + 13, 10, 2);
+          drawSprite(ctx, alien.spriteKey, drawX, drawY);
+
+          // Tiny floating emerald musical note over vibing alien
+          const noteY = drawY - 7 + Math.round(Math.cos(this.elapsed * 4 + idx) * 1);
+          ctx.fillStyle = '#1e1b2e';
+          ctx.fillRect(drawX + 9, noteY, 6, 6);
+          ctx.fillStyle = '#34d399';
+          ctx.fillRect(drawX + 10, noteY + 3, 2, 2);
+          ctx.fillRect(drawX + 11, noteY + 1, 1, 3);
+          ctx.fillRect(drawX + 12, noteY + 1, 2, 1);
+        },
+      });
+    });
+
     // Woofer
     const wooferPxX = this.getInterpolatedWooferX() * TILE_SIZE;
     const wooferPxY = this.getInterpolatedWooferY() * TILE_SIZE;
@@ -561,6 +772,26 @@ export class OverworldController {
       sortY: wooferPxY - 0.1,
       draw: () => {
         drawCharacter(ctx, 'woofer', this.wooferFacing, wooferFrame, wooferPxX - camX, wooferPxY - camY);
+
+        // Woofer hidden vinyl sniff alert bubble ("♪ !")
+        if (this.wooferSniffActive) {
+          const bob = Math.round(Math.sin(this.elapsed * 8) * 1.5);
+          const bx = Math.round(wooferPxX - camX + 1);
+          const by = Math.round(wooferPxY - camY - 12 + bob);
+          ctx.fillStyle = '#1e1b2e';
+          ctx.fillRect(bx, by, 14, 10);
+          ctx.fillStyle = '#fef3c7';
+          ctx.fillRect(bx + 1, by + 1, 12, 8);
+          // Musical note on left
+          ctx.fillStyle = '#0d9488';
+          ctx.fillRect(bx + 2, by + 5, 2, 2);
+          ctx.fillRect(bx + 3, by + 2, 1, 4);
+          ctx.fillRect(bx + 4, by + 2, 2, 1);
+          // Exclamation on right
+          ctx.fillStyle = '#ef4444';
+          ctx.fillRect(bx + 9, by + 2, 2, 3);
+          ctx.fillRect(bx + 9, by + 6, 2, 1);
+        }
       },
     });
 
@@ -590,7 +821,15 @@ export class OverworldController {
 
   private drawInteractHint(ctx: CanvasRenderingContext2D, camX: number, camY: number): void {
     const state = useGameStore.getState();
-    if (state.activeDialogue || this.isStepping || this.fadeMode !== 'none') return;
+    if (
+      state.activeDialogue ||
+      state.activeModal !== 'none' ||
+      state.foundVinylPopup !== null ||
+      this.isStepping ||
+      this.fadeMode !== 'none'
+    ) {
+      return;
+    }
 
     const map = ZONE_MAPS[this.activeZoneId];
     const offset = DIR_OFFSET[this.playerFacing];
@@ -616,9 +855,25 @@ export class OverworldController {
     }
 
     if (!targetPos) {
+      const pacifiedAlien = this.getPacifiedStoreAliens().find((a) => a.x === fx && a.y === fy);
+      if (pacifiedAlien) {
+        targetPos = { x: pacifiedAlien.x, y: pacifiedAlien.y };
+      }
+    }
+
+    if (!targetPos) {
       const inter = this.findInteractableAt(map.interactables, fx, fy);
       if (inter) {
         targetPos = { x: inter.x, y: inter.y };
+      }
+    }
+
+    if (!targetPos) {
+      const boss = this.runtimeEnemies.find(
+        (e) => e.spawn.isBoss && Math.abs(e.x - fx) < 0.75 && Math.abs(e.y - fy) < 0.75,
+      );
+      if (boss) {
+        targetPos = { x: Math.round(boss.x), y: Math.round(boss.y) };
       }
     }
 

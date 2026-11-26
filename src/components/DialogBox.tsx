@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { soundEngine } from '../audio/soundEngine';
 import { useGameStore } from '../state/gameStore';
 
 const CHARS_PER_SEC = 42;
@@ -49,6 +50,7 @@ export function DialogBox() {
     if (visibleChars < currentPage.text.length) {
       setVisibleChars(currentPage.text.length);
     } else {
+      soundEngine.playSfx('menuConfirm');
       advanceDialogue();
     }
   }, [advanceDialogue, currentPage, visibleChars]);
@@ -58,6 +60,7 @@ export function DialogBox() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
+      if (useGameStore.getState().activeModal !== 'none') return;
       if (performance.now() - openedAtRef.current < OPEN_GUARD_MS) return;
 
       if (e.code === 'Enter' || e.code === 'Space' || e.code === 'KeyZ') {
@@ -68,6 +71,7 @@ export function DialogBox() {
         if (!isComplete) {
           setVisibleChars(fullText.length);
         } else {
+          soundEngine.playSfx('menuCancel');
           closeDialogue();
         }
       }

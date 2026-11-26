@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { Direction } from '../data/types';
 import { LOGICAL_HEIGHT, LOGICAL_WIDTH, OverworldController } from '../engine/overworldLoop';
+import { useBattleStore } from '../state/battleStore';
 import { useGameStore } from '../state/gameStore';
 
 const KEY_TO_DIRECTION: Record<string, Direction> = {
@@ -29,21 +30,28 @@ export function OverworldCanvas() {
     controller.start();
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      const state = useGameStore.getState();
+      if (
+        state.screen !== 'playing' ||
+        state.activeDialogue ||
+        state.activeModal !== 'none' ||
+        state.foundVinylPopup !== null ||
+        useBattleStore.getState().active
+      ) {
+        return;
+      }
+
       const dir = KEY_TO_DIRECTION[e.code];
       if (dir) {
         e.preventDefault();
-        if (!useGameStore.getState().activeDialogue) {
-          controller.setDirectionHeld(dir, true);
-        }
+        controller.setDirectionHeld(dir, true);
         return;
       }
 
       if (CONFIRM_CODES.has(e.code) && !e.repeat) {
-        if (!useGameStore.getState().activeDialogue) {
-          const interacted = controller.tryInteract();
-          if (interacted) {
-            e.preventDefault();
-          }
+        const interacted = controller.tryInteract();
+        if (interacted) {
+          e.preventDefault();
         }
       }
     };

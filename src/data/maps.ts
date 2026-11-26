@@ -320,7 +320,7 @@ function buildRecordStoreMap(): ZoneMapData {
           },
           {
             speaker: 'Gabe',
-            text: "Grab your Thrift-Store Acoustic, keep Woofer close, and stop back if you need gear. (Shop menu opens in Milestone 2!)",
+            text: 'Grab your Thrift-Store Acoustic, keep Woofer close, and browse the counter if you need gear or fresh wax.',
           },
         ],
       },
@@ -770,8 +770,8 @@ function buildMapleStreetMap(): ZoneMapData {
             text: '"By Galactic Bylaw 99-B, Maple Street is hereby declared a strictly melody-free zone."',
           },
           {
-            speaker: 'System',
-            text: 'Mini-Boss encounter: Inspector Silence! (Battle Engine arrives in Milestone 3, Boss Climax in Milestone 5!)',
+            speaker: 'Inspector Silence',
+            text: '"Surrender your milk crate immediately — and ask your canine to remove those loud red earmuffs."',
           },
         ],
       },
